@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "histack"
+version = "1.0.0"
+description = "HiStack: Hierarchy-Annotated Stacking for multiclass classification"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Celal Alagöz"}]
+requires-python = ">=3.9"
+dependencies = ["numpy", "scipy", "scikit-learn>=1.2", "joblib"]
+
+[project.optional-dependencies]
+experiments = ["pandas", "matplotlib", "xgboost", "lightgbm", "catboost", "tables"]
+test = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/alagoz/histack"
+
+[tool.setuptools]
+packages = ["histack"]

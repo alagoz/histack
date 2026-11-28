@@ -1,0 +1,11 @@
+numpy
+scipy
+scikit-learn>=1.2
+joblib
+pandas
+matplotlib
+xgboost
+lightgbm
+catboost
+tables          # only to read precomputed flat-classifier probabilities (FC_PROBA_PATH)
+pytest

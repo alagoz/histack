@@ -11,7 +11,7 @@ Training instances can be annotated in-sample (`ins`), out-of-fold (`oof`) or on
 
 This repository contains the `histack` Python package, the experiment runner, all result files and the analysis script of the paper:
 
-> C. Alagöz, *HiStack: Hierarchy-Annotated Stacking for Multi-Class Classification on Tabular Data*, submitted to Knowledge-Based Systems, 2026.
+> C. Alagöz, *HiStack: Hierarchy-Annotated Stacking for Multi-Class Classification on Tabular Data*, in submission, 2026.
 
 ## Installation
 

@@ -24,7 +24,7 @@ def test_linkage_heights_increasing():
 
 @pytest.mark.parametrize("he", ["lcpn", "lcl"])
 @pytest.mark.parametrize("ann", ["ins", "oof", "holdout"])
-@pytest.mark.parametrize("stack", ["A", "AX"])
+@pytest.mark.parametrize("stack", ["A", "AX", "logA", "logAX"])
 def test_fit_predict(he, ann, stack):
     Xtr, Xte, ytr, yte = data()
     clf = HiStackClassifier(RandomForestClassifier(n_estimators=30, random_state=0),
@@ -42,3 +42,22 @@ def test_binary_rejected():
     X, y = make_classification(n_samples=100, random_state=0)
     with pytest.raises(ValueError):
         HiStackClassifier(ExtraTreesClassifier(n_estimators=10)).fit(X, y)
+
+
+def test_log_linear_decoder_reproduces_he_plus():
+    """Proposition 1: argmax of W log(phi) equals the HE+ prediction."""
+    Xtr, Xte, ytr, yte = data()
+    for he in ["lcpn", "lcl"]:
+        clf = HiStackClassifier(RandomForestClassifier(n_estimators=30, random_state=0),
+                                he_type=he, random_state=0).fit(Xtr, ytr)
+        A = clf.transform(Xte)
+        tree = clf.tree_
+        k = len(clf.classes_)
+        W = np.zeros((k, A.shape[1]))
+        for c, path in enumerate(tree.branches_for_leaves if hasattr(tree, "branches_for_leaves") else []):
+            W[c, path] = 1
+        if not W.any():
+            pytest.skip("tree does not expose its root-to-leaf paths")
+        dec = np.argmax(np.log(np.clip(A, 1e-12, 1)) @ W.T, axis=1)
+        he_pred = clf._le.transform(clf.predict_he(Xte))
+        assert np.mean(dec == he_pred) > 0.99

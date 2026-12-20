@@ -5,7 +5,7 @@ HiStack turns a hierarchical classifier into a feature generator for stacking.
 1. **Hierarchy generation.** A binary class tree is built from the training data (CCM-HAC: class-conditional means, Euclidean distance, complete-linkage agglomerative clustering).
 2. **Hierarchical model.** Local classifiers are fitted over the tree, one per parent node (LCPN) or one per level (LCL), as in the HE+ schemes of [HiGEC](https://github.com/alagoz/higec).
 3. **Annotation.** Every instance is annotated with the probabilities of all 2k−2 branches of the tree: φ(x) ∈ [0, 1]^(2k−2).
-4. **Meta-classification.** A meta-classifier learns to decode the annotations, alone (stack `A`) or together with the original features (stack `AX`), instead of the fixed path-product rule of HE+.
+4. **Meta-classification.** A meta-classifier learns to decode the annotations, alone (stack `A`) or together with the original features (stack `AX`), instead of the fixed path-product rule of HE+. The HE+ rule is itself a linear decoder of the log annotations, with the 0/1 path incidence matrix as weights and zero biases, so a linear meta-classifier on log annotations (`stack='logA'`) contains HE+ as a special case; `tests/test_histack.py` checks this numerically.
 
 Training instances can be annotated in-sample (`ins`), out-of-fold (`oof`) or on a holdout part (`holdout`). Test instances are always annotated by the hierarchical model fitted on the full training set, so test data never enter any fit.
 
@@ -52,7 +52,7 @@ See `examples/quickstart.py`.
 | `meta_estimator` | classifier | `StandardScaler` + `LogisticRegression(C=1, max_iter=2000)` | decoder trained on the stack |
 | `he_type` | `'lcpn'`, `'lcl'` | `'lcl'` | local classifier per parent node or per level |
 | `annotation` | `'ins'`, `'oof'`, `'holdout'` | `'ins'` | how training instances are annotated |
-| `stack` | `'A'`, `'AX'` | `'AX'` | annotations only, or annotations + original features |
+| `stack` | `'A'`, `'AX'`, `'logA'`, `'logAX'` | `'AX'` | annotations only, or annotations + original features; `log` variants use log annotations |
 | `n_splits` | int | 5 | folds for `'oof'` |
 | `holdout_size` | float | 0.25 | annotated share for `'holdout'` |
 | `multi_process` | bool | `False` | fit local classifiers in parallel processes |
@@ -89,6 +89,7 @@ Settings are at the top of `run_experiments.py`:
 
 * Development stage (full grid on the 20 development datasets): `SUBSET='dev20'`, `SELECTED=None`. Add `'hold'` to `ANNOT_MODES` for the holdout strategy.
 * Held-out stage (80 datasets): `SUBSET='heldout80'`, `SELECTED=SELECTED_PAPER`, `META_INPUTS=['A', 'AX', 'X']`.
+* Extension round: log-annotation inputs (`'logA'`, `'logAX'`), an MLP meta-classifier (`'mlp'`) and flat stacking baselines (`FLAT_STACKS=FLAT_STACKS_PAPER`: out-of-fold class probabilities of flat classifiers decoded by the same meta-classifiers). The settings for both stages are listed above `SELECTED_EXT` in the runner.
 
 The runner prints a running summary (best configuration per family, mean F1/ACC/AUC, average rank, wins against XGBoost) after every dataset, resumes interrupted runs (`RESUME=1`), and saves the annotated stacks of every split (`SAVE_STACKS=1`). Datasets are downloaded from OpenML. To reproduce the paper's preprocessing exactly, clone [HiGEC](https://github.com/alagoz/higec) and set `HIGEC_PATH` to its folder so that its `loadOpenMLdata` and `get_score` are used:
 

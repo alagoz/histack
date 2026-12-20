@@ -46,8 +46,11 @@ class HiStackClassifier(ClassifierMixin, BaseEstimator):
                     and only the annotated part trains the meta-classifier.
         Test instances are always annotated by the model fitted on the full training set,
         so test data never enter any fit.
-    stack : {'A', 'AX'}, default='AX'
+    stack : {'A', 'AX', 'logA', 'logAX'}, default='AX'
         Meta-classifier input: annotations only, or annotations plus the original features.
+        The 'log' variants use log(clip(annotations, log_eps, 1)); a linear meta-classifier on
+        log annotations contains the HE+ decision rule as a special case (Proposition 1 of the paper).
+    log_eps : float, default=1e-6
     n_splits : int, default=5
     holdout_size : float, default=0.25
     multi_process : bool, default=False
@@ -64,12 +67,13 @@ class HiStackClassifier(ClassifierMixin, BaseEstimator):
     """
 
     def __init__(self, base_estimator=None, meta_estimator=None, he_type="lcl", annotation="ins",
-                 stack="AX", n_splits=5, holdout_size=0.25, multi_process=False, random_state=None):
+                 stack="AX", log_eps=1e-6, n_splits=5, holdout_size=0.25, multi_process=False, random_state=None):
         self.base_estimator = base_estimator
         self.meta_estimator = meta_estimator
         self.he_type = he_type
         self.annotation = annotation
         self.stack = stack
+        self.log_eps = log_eps
         self.n_splits = n_splits
         self.holdout_size = holdout_size
         self.multi_process = multi_process
@@ -93,15 +97,19 @@ class HiStackClassifier(ClassifierMixin, BaseEstimator):
         return np.asarray(tree.pred_proba_all, dtype=float)
 
     def _stack(self, A, X):
-        return A if self.stack == "A" else np.hstack([A, X])
+        stack = self.stack
+        if stack.startswith("log"):
+            A = np.log(np.clip(A, self.log_eps, 1.0))
+            stack = stack[3:]
+        return A if stack == "A" else np.hstack([A, X])
 
     def _check_params(self):
         if self.he_type not in _HE:
             raise ValueError("he_type must be 'lcpn' or 'lcl'.")
         if self.annotation not in ("ins", "oof", "holdout"):
             raise ValueError("annotation must be 'ins', 'oof' or 'holdout'.")
-        if self.stack not in ("A", "AX"):
-            raise ValueError("stack must be 'A' or 'AX'.")
+        if self.stack not in ("A", "AX", "logA", "logAX"):
+            raise ValueError("stack must be 'A', 'AX', 'logA' or 'logAX'.")
 
     # ------------------------------------------------------------------ API
     def fit(self, X, y):

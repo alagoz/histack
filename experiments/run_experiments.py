@@ -12,8 +12,14 @@ Per dataset and per MCCV repetition r (80/20 stratified split, random_state=r):
   4. HiStack: meta-classifier on the stack, one result per input in META_INPUTS:
        'A'  : annotations only (2k-2 columns)
        'AX' : annotations + original features [A, X]
+       'logA', 'logAX' : the same with log annotations, log(clip(A, LOG_EPS, 1)) (Proposition 1)
+       'X'  : original features only (control)
                                                                     config  ...+hs-<mode>-<inp>[<meta>]
   5. HE+F (optional): HiGEC fusion of HE+ with the flat classifier of the same type  config ...+f
+  6. Flat stacking baselines (optional, FLAT_STACKS): out-of-fold class probabilities of flat
+     classifiers, alone ('P') or with the original features ('PX'), decoded by a meta-classifier.
+     These answer whether the gain needs the hierarchy or comes from stacking itself.
+                                                                    config  flatstack-<bases>-<inp>[<meta>]
 
 Annotated stacks (A_tr, A_te, row indices, labels) are saved per dataset and run in
 STACK_FOLDER (npz, float32) for later comparison with PCA/LDA and other reductions.
@@ -39,6 +45,8 @@ import numpy as np
 import pandas as pd
 from sklearn.base import clone
 from sklearn.linear_model import LogisticRegression
+from sklearn.neural_network import MLPClassifier
+from sklearn.model_selection import StratifiedKFold
 from sklearn.model_selection import train_test_split, StratifiedKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -88,10 +96,24 @@ RUN_PF = 1                  # 1: also evaluate HE+F (HiGEC fusion of HE+ with th
 ANNOT_MODES = ['oof5', 'ins']    # add 'hold' for the holdout strategy
 HOLD_VAL_SIZE = 0.25
 META_INPUTS = ['A', 'AX']    # add 'X' for the flat control (meta-classifier on original features only)
+                             # add 'logA' / 'logAX' for log annotations (linear decoder of Proposition 1)
+LOG_EPS = 1e-6               # clipping before the logarithm (tree ensembles output exact zeros)
+
+# Flat stacking baselines: (name, flat base classifiers, input 'P' | 'PX'). Empty list -> none.
+#   out-of-fold class probabilities (FLAT_STACK_FOLDS-fold, same seeds as HiStack) of each base,
+#   concatenated, decoded by each meta-classifier in FLAT_STACK_META
+FLAT_STACKS = []
+FLAT_STACKS_PAPER = [('rf', ['rf'], 'P'), ('rf', ['rf'], 'PX'),
+                     ('etc', ['etc'], 'P'), ('etc', ['etc'], 'PX'),
+                     ('all4', ['xgb', 'rf', 'etc', 'lgb'], 'P'), ('all4', ['xgb', 'rf', 'etc', 'lgb'], 'PX')]
+FLAT_STACK_META = ['lr']
+FLAT_STACK_FOLDS = 5
 
 # Meta-classifiers not in clf_dict (used only if the name is missing from clf_dict)
 EXTRA_CLFS = {
     'lr': make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000, C=1.0)),
+    'mlp': make_pipeline(StandardScaler(), MLPClassifier(hidden_layer_sizes=(64,), early_stopping=True,
+                                                         max_iter=500, random_state=0)),
 }
 
 # Stage B: prominent configurations as (he, base, kind, second[, mode, inp])
@@ -100,6 +122,17 @@ EXTRA_CLFS = {
 #   ('lcpn','xgb','pf',None)              HE+F
 # None -> full grid
 SELECTED = None
+# Extension round (Neurocomputing version), run on top of the paper results with RESUME=0 and a new OUT_FOLDER:
+#   SUBSET='dev20': SELECTED=None, ClfNamesMeta=['lr','mlp'], META_INPUTS=['A','AX','logA','logAX'],
+#                   FLAT_STACKS=FLAT_STACKS_PAPER, FLAT_STACK_META=['lr','mlp']
+#   SUBSET='heldout80': SELECTED=SELECTED_EXT, META_INPUTS as above, FLAT_STACKS=FLAT_STACKS_PAPER,
+#                   FLAT_STACK_META=['lr','mlp']
+SELECTED_EXT = [
+    ('lcl', 'rf', 'hs', 'lr', 'ins', 'logAX'), ('lcl', 'rf', 'hs', 'lr', 'ins', 'logA'),
+    ('lcl', 'rf', 'hs', 'mlp', 'ins', 'AX'), ('lcl', 'rf', 'hs', 'mlp', 'ins', 'logAX'),
+    ('lcpn', 'etc', 'hs', 'lr', 'oof5', 'logA'), ('lcpn', 'etc', 'hs', 'mlp', 'oof5', 'A'),
+    ('lcpn', 'etc', 'hs', 'mlp', 'oof5', 'logA'),
+]
 # Held-out stage of the paper (SUBSET='heldout80', META_INPUTS=['A','AX','X']):
 SELECTED_PAPER = [
     ('lcl', 'rf', 'base', None), ('lcl', 'rf', 'pf', None),
@@ -143,6 +176,10 @@ def short_name(col):
     for p in ('mean_', 'total_'):
         if c.startswith(p):
             c = c[len(p):]
+    if c.startswith('flatstack-'):
+        _, name, rest = c.split('-', 2)
+        inp, meta = rest.split('[')
+        return f'FlatStack-{inp}-{name.upper()}>{meta[:-1].upper()}'
     c = c.split('_', 1)[1] if '_' in c else c          # drop HG prefix
     he, rest = c.split('[', 1)
     base, tail = rest.split(']+', 1)
@@ -159,6 +196,8 @@ def short_name(col):
 def family(short):
     if short.startswith('FC['):
         return 'FC'
+    if short.startswith('FlatStack-'):
+        return 'FlatStack'
     if short.startswith('HiStack-'):
         return 'HiStack-' + '-'.join(short.split('-')[1:3])
     return 'HE+F' if '+F[' in short else 'HE+'
@@ -192,7 +231,7 @@ def retrieve_path(ftype):
     tag = 'grid' if SELECTED is None else f'sel{len(SELECTED)}'
     return (f'{OUT_FOLDER}bench-{SUBSET}_histack-{"-".join(ANNOT_MODES)}-{"-".join(META_INPUTS)}_'
             f'{hg_}_{"-".join(HeTypes)}_base[{"-".join(ClfNamesBase)}]_meta[{"-".join(ClfNamesMeta)}]_'
-            f'{"hef" if RUN_PF else "nohef"}_{tag}_{ftype}.pkl')
+            f'{"hef" if RUN_PF else "nohef"}_{"fs" + str(len(FLAT_STACKS)) + "_" if FLAT_STACKS else ""}{tag}_{ftype}.pkl')
 
 
 def make_clf(name, n_jobs=None):
@@ -316,12 +355,35 @@ def oof_annotations(Z, PNs, clfname, x_tr, y_tr, y_te, he_type, seed, n_splits=5
 
 
 def meta_input(inp, A, X_rows):
-    """'A' annotations only | 'AX' annotations + original features | 'X' original features only (control)."""
-    if inp == 'A':
-        return A
+    """'A' annotations only | 'AX' annotations + original features | 'X' original features only (control)
+    'logA' / 'logAX': as 'A' / 'AX' with log(clip(A, LOG_EPS, 1))."""
     if inp == 'X':
         return X_rows
+    if inp.startswith('log'):
+        A = np.log(np.clip(A, LOG_EPS, 1.0))
+        inp = inp[3:]
+    if inp == 'A':
+        return A
     return np.c_[A, X_rows]
+
+
+def flat_oof_proba(clfname, x_tr, y_tr, x_te, n_class, seed):
+    """Out-of-fold training probabilities and full-fit test probabilities of one flat classifier."""
+    P_tr = np.zeros((len(y_tr), n_class))
+    t0 = time()
+    for f_tr, f_va in StratifiedKFold(FLAT_STACK_FOLDS, shuffle=True, random_state=seed).split(x_tr, y_tr):
+        clf = make_clf(clfname, n_jobs=SINGLE_PROC_N_JOBS).fit(x_tr[f_tr], y_tr[f_tr])
+        P_tr[np.ix_(f_va, clf.classes_.astype(int))] = clf.predict_proba(x_tr[f_va])
+    d_oof = time() - t0
+    t0 = time()
+    clf = make_clf(clfname, n_jobs=SINGLE_PROC_N_JOBS).fit(x_tr, y_tr)
+    P_te = np.zeros((len(x_te), n_class))
+    P_te[:, clf.classes_.astype(int)] = clf.predict_proba(x_te)
+    return P_tr, P_te, d_oof, time() - t0
+
+
+def flatstack_name(name, inp, meta):
+    return f'flatstack-{name}-{inp}[{meta}]'
 
 
 # =============================================================================
@@ -508,6 +570,41 @@ def run_dataset(did_, name_, plan):
                             gc.collect()       # free the (possibly multi-GB) fitted meta-classifier
                         ann = None
 
+        # ---- flat stacking baselines ----
+        if FLAT_STACKS:
+            probs = {}
+            for b_ in sorted({b for (_, bs, _) in FLAT_STACKS for b in bs}):
+                out = guarded(flat_oof_proba, b_, x_tr, y_tr, x_te, n_class, r_)
+                probs[b_] = out
+                add_dur(f'fs-oof_{b_}', np.nan if out is None else out[2])
+                add_dur(f'fs-full_{b_}', np.nan if out is None else out[3])
+            for (name, bs, inp) in FLAT_STACKS:
+                ok = all(probs[b] is not None for b in bs)
+                for t_ in FLAT_STACK_META:
+                    conf = flatstack_name(name, inp, t_)
+                    if not ok:
+                        add_score(conf, None, None, y_te)
+                        add_dur('tr_' + conf, np.nan); add_dur('te_' + conf, np.nan)
+                        continue
+                    P_tr = np.hstack([probs[b][0] for b in bs]); P_te = np.hstack([probs[b][1] for b in bs])
+
+                    def fit_fs():
+                        Ztr = P_tr if inp == 'P' else np.c_[P_tr, x_tr]
+                        Zte = P_te if inp == 'P' else np.c_[P_te, x_te]
+                        clf = make_clf(t_)
+                        t0 = time(); clf.fit(Ztr, y_tr); d_tr = time() - t0
+                        t0 = time(); y_pred = clf.predict(Zte); d_te = time() - t0
+                        return y_pred, clf.predict_proba(Zte), d_tr, d_te
+                    out = guarded(fit_fs)
+                    if out is None:
+                        add_score(conf, None, None, y_te)
+                        add_dur('tr_' + conf, np.nan); add_dur('te_' + conf, np.nan)
+                    else:
+                        add_score(conf, out[0], out[1], y_te)
+                        add_dur('tr_' + conf, out[2]); add_dur('te_' + conf, out[3])
+            probs = None
+            gc.collect()
+
         if stack is not None:
             os.makedirs(STACK_FOLDER, exist_ok=True)
             np.savez_compressed(f'{STACK_FOLDER}{SUBSET}_did{did_}_r{r_}.npz', **stack)
@@ -543,6 +640,11 @@ def run_dataset(did_, name_, plan):
                     c = conf_name(g_, e_, b_, 'pf', p_)
                     rows['dur'][f'total_{c}'] = (base_tot + med.get('fc-tr_' + c, np.nan)
                                                  + med.get('fc-te_' + c, np.nan))
+    for (name, bs, inp) in FLAT_STACKS:
+        base_tot = sum(med.get(f'fs-oof_{b}', np.nan) + med.get(f'fs-full_{b}', np.nan) for b in bs)
+        for t_ in FLAT_STACK_META:
+            c = flatstack_name(name, inp, t_)
+            rows['dur'][f'total_{c}'] = base_tot + med.get('tr_' + c, np.nan) + med.get('te_' + c, np.nan)
     return rows
 
 
